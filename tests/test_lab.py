@@ -1,8 +1,10 @@
 import json
+import math
 import sqlite3
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from lab import benchmark, parameters, populate, read_sql
@@ -47,13 +49,46 @@ class TestLab(unittest.TestCase):
             with self.subTest(args=args), self.assertRaises(ValueError):
                 benchmark(**args)
 
+    def assert_index_build_metric(self, report):
+        value = report["index_build_ms"]
+        self.assertIsInstance(value, (int, float))
+        self.assertTrue(math.isfinite(value))
+        self.assertGreaterEqual(value, 0)
+
+    def test_index_build_metric(self):
+        report = benchmark(rows=100, repeats=1)
+        self.assert_index_build_metric(report)
+        self.assertTrue(report["results_identical"])
+
+    def test_index_build_timing_is_separate(self):
+        # A synthetic clock makes the three intervals distinct; SQL still runs.
+        clock = [1_000_000, 1_250_000, 2_000_000, 5_000_000, 10_000_000, 10_750_000]
+        with patch("lab.perf_counter_ns", side_effect=clock):
+            report = benchmark(rows=100, repeats=1)
+        self.assertEqual(report["before"]["samples_ms"], [0.25])
+        self.assertEqual(report["index_build_ms"], 3.0)
+        self.assertEqual(report["after"]["samples_ms"], [0.75])
+
+    def test_cli_text_index_build_metric(self):
+        root = Path(__file__).resolve().parents[1]
+        output = subprocess.check_output(
+            [sys.executable, str(root / "lab.py"), "--rows", "100", "--repeats", "1"],
+            text=True,
+        )
+        line, = [line for line in output.splitlines() if line.startswith("Index build: ")]
+        self.assert_index_build_metric({"index_build_ms": float(line.split()[2])})
+        self.assertTrue(line.endswith(" ms"))
+        self.assertIn("results unchanged: yes", output)
+
     def test_cli_json_output(self):
         root = Path(__file__).resolve().parents[1]
         output = subprocess.check_output(
             [sys.executable, str(root / "lab.py"), "--rows", "100", "--repeats", "1", "--json"],
             text=True,
         )
-        self.assertTrue(json.loads(output)["results_identical"])
+        report = json.loads(output)
+        self.assertTrue(report["results_identical"])
+        self.assert_index_build_metric(report)
 
 
 if __name__ == "__main__":

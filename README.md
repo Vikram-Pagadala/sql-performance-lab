@@ -17,7 +17,7 @@ python lab.py --rows 50000 --json
 python -m unittest discover -s tests -v
 ```
 
-The default experiment uses 200,000 synthetic sales, seed 7 and a seven-day filter. Generation is deterministic; timings depend on your own computer. JSON includes result rows, individual samples, median times, query plans and the SQLite version.
+The default experiment uses 200,000 synthetic sales, seed 7 and a seven-day filter. Generation is deterministic; timings depend on your own computer. JSON includes result rows, individual samples, median times, query plans, the SQLite version and the separate `index_build_ms` metric.
 
 ## Data model and experiment
 
@@ -46,7 +46,7 @@ flowchart LR
 3. Increase the row count or repeat count. Do not infer a speed guarantee from one measurement.
 4. Try altering the query or index in the SQL files; check correctness and compare on your own setup.
 
-Timings are warm-query wall-clock measurements including result materialization, excluding data setup and index creation. The baseline and indexed queries run in sequence on the same connection. They are not isolated trials: cache and ordering effects are possible. This is not a production benchmark, and a read benefit must be balanced against index storage and write overhead.
+Query timings are warm-query wall-clock measurements including result materialization, excluding data setup and index creation. The separate index build time measures executing `sql/index.sql` once, not reading the file or populating the tables; it is not a query median. The baseline and indexed queries run in sequence on the same connection. They are not isolated trials: cache and ordering effects are possible. This is not a production benchmark, and a read benefit must be balanced against index storage and write overhead.
 
 ## Engine-specific scope
 

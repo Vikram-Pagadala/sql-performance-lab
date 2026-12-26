@@ -80,7 +80,10 @@ def benchmark(rows: int = 200_000, seed: int = 7, repeats: int = 5,
         populate(conn, rows, seed)
         sql = read_sql("date_range.sql")
         before = measure(conn, sql, params, repeats)
-        conn.executescript(read_sql("index.sql"))
+        index_sql = read_sql("index.sql")
+        index_start = perf_counter_ns()
+        conn.executescript(index_sql)
+        index_build_ms = (perf_counter_ns() - index_start) / 1_000_000
         # Both runs intentionally share the same dataset, query, and connection.
         after = measure(conn, sql, params, repeats)
         if before["result"] != after["result"]:
@@ -88,6 +91,7 @@ def benchmark(rows: int = 200_000, seed: int = 7, repeats: int = 5,
         matched_rows = sum(row[2] for row in before["result"])
         return {"sqlite_version": sqlite3.sqlite_version, "rows": rows, "seed": seed,
                 **params, "matched_rows": matched_rows, "repeats": repeats,
+                "index_build_ms": round(index_build_ms, 6),
                 "before": before, "after": after, "results_identical": True}
     finally:
         conn.close()
@@ -112,6 +116,7 @@ def main(argv=None) -> int:
     print(f"SQLite {report['sqlite_version']} | {args.rows:,} facts | seed {args.seed}")
     print(f"Date range: [{report['start_date']}, {report['end_date']})")
     print(f"Matched: {report['matched_rows']:,} facts | results unchanged: yes")
+    print(f"Index build: {report['index_build_ms']:.4f} ms")
     for label in ("before", "after"):
         section = report[label]
         print(f"\n{label.upper()} INDEX: median {section['median_ms']:.4f} ms "

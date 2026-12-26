@@ -38,7 +38,7 @@ The generated data spans 2024–2025. The default filter is `[2025-05-01, 2025-0
 - Before indexing: `SCAN f`
 - After indexing: `SEARCH f USING INDEX ix_fact_sales_date (sale_date>? AND sale_date<?)`
 
-The output reports a median in milliseconds for each run. Your timings and exact plan details may differ depending on machine, Python/SQLite version and query optimizer. A faster result is not guaranteed.
+The output reports a query median in milliseconds for each run and a separate one-time index build duration in milliseconds. Your timings and exact plan details may differ depending on machine, Python/SQLite version and query optimizer. A faster result is not guaranteed.
 
 ## 3. Change selectivity and test a wide range
 
@@ -54,7 +54,7 @@ The full date interval matches all 10,000 facts. In the reference verification, 
 python lab.py --rows 10000 --seed 7 --repeats 3 --json
 ```
 
-This emits JSON with the row count, matched facts, date bounds, SQLite version, repetitions, seed, plans, timings, complete grouped results and a `results_identical` flag. Redirect output to a new file in a scratch folder if you want to compare experiments.
+This emits JSON with the row count, matched facts, date bounds, SQLite version, repetitions, seed, plans, query timings, separate `index_build_ms`, complete grouped results and a `results_identical` flag. Redirect output to a new file in a scratch folder if you want to compare experiments.
 
 ## 5. Explore the source
 
@@ -71,4 +71,4 @@ python -m unittest discover -s tests -v
 
 Try `--rows 200000 --repeats 5`, a one-day filter, or a future date range with no matches. Compare the result count and plan each time. Edit the SQL files only in a personal branch; propose a compound-index comparison or an alternative aggregate with a correctness test.
 
-The experiment measures local warm-query execution, excludes index build and data preparation, and does not isolate cache/order effects. This is SQLite, not Fabric Warehouse or SQL Server. Use the benchmark to learn how to interpret plans and selectivity, not to promise speed in another engine.
+The experiment measures local warm-query execution separately from index build; neither measurement includes data preparation. Index build measures one execution of the index SQL after reading the file, not a query median. The experiment does not isolate cache/order effects. This is SQLite, not Fabric Warehouse or SQL Server. Use the benchmark to learn how to interpret plans and selectivity, not to promise speed in another engine.
