@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 from pathlib import Path
 
-from lab import benchmark, parameters, populate, read_sql
+from lab import benchmark, parameters, populate, read_sql, store_benchmark
 
 
 class TestLab(unittest.TestCase):
@@ -42,6 +42,47 @@ class TestLab(unittest.TestCase):
                              [(1, "2025-01-01"), (2, "2025-01-02")])
             result = conn.execute(read_sql("date_range.sql"), parameters("2025-01-01", "2025-01-02")).fetchall()
             self.assertEqual(result[0][2:], (1, 1, 250))
+
+    def test_store_range_and_independent_indexes(self):
+        def fixed_sales(conn, rows, seed):
+            populate(conn, 1, seed)
+            with conn:
+                conn.execute("DELETE FROM fact_sales")
+                conn.executemany("INSERT INTO fact_sales VALUES (?, ?, ?, ?, ?, ?)", [
+                    (1, "2025-05-01", 1, 2, 2, 450),  # inclusive start
+                    (2, "2025-05-07", 1, 2, 1, 110),
+                    (3, "2025-05-07", 2, 2, 4, 600),
+                    (4, "2025-05-08", 1, 2, 3, 300),  # exclusive end
+                    (5, "2025-05-02", 1, 6, 3, 900),  # same region, wrong store
+                ])
+
+        with patch("lab.populate", fixed_sales):
+            report = store_benchmark(2, rows=5, repeats=2)
+        self.assertEqual(report["matched_rows"], 3)
+        trials = report["trials"]
+        self.assertEqual(set(trials), {"no_index", "date_only", "store_date"})
+        for label, trial in trials.items():
+            with self.subTest(label=label):
+                self.assertEqual(trial["result"], [("Office", "East", 2, 3, 560),
+                                                   ("Sports", "East", 1, 4, 600)])
+                self.assertEqual(len(trial["samples_ms"]), 2)
+                self.assertTrue(trial["plan"])
+                if label == "no_index":
+                    self.assertIsNone(trial["index_build_ms"])
+                else:
+                    self.assert_index_build_metric(trial)
+
+    def test_store_cli_with_no_match(self):
+        script = Path(__file__).resolve().parents[1] / "lab.py"
+        output = subprocess.check_output(
+            [sys.executable, str(script), "--rows", "100", "--store-id", "99", "--json"],
+            text=True,
+        )
+        report = json.loads(output)
+        self.assertEqual(report["store_id"], 99)
+        self.assertEqual(report["matched_rows"], 0)
+        for trial in report["trials"].values():
+            self.assertEqual(trial["result"], [])
 
     def test_invalid_arguments(self):
         for args in ({"rows": 0}, {"repeats": 0}, {"start_date": "2027-01-01"},
@@ -89,6 +130,8 @@ class TestLab(unittest.TestCase):
         report = json.loads(output)
         self.assertTrue(report["results_identical"])
         self.assert_index_build_metric(report)
+        self.assertNotIn("trials", report)
+        self.assertEqual(report["before"]["result"], report["after"]["result"])
 
 
 if __name__ == "__main__":
