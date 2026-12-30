@@ -6,6 +6,7 @@ import json
 import random
 import sqlite3
 import statistics
+from contextlib import closing
 from datetime import date, timedelta
 from pathlib import Path
 from time import perf_counter_ns
@@ -17,7 +18,7 @@ def read_sql(name: str) -> str:
     return (SQL_DIR / name).read_text(encoding="utf-8")
 
 
-def parameters(start_date: str, end_date: str) -> dict[str, str]:
+def parameters(start_date: str, end_date: str) -> dict[str, str | int]:
     start, end = date.fromisoformat(start_date), date.fromisoformat(end_date)
     if start >= end:
         raise ValueError("start must be before end (exclusive)")
@@ -47,11 +48,11 @@ def populate(conn: sqlite3.Connection, rows: int, seed: int) -> None:
         conn.executemany("INSERT INTO fact_sales VALUES (?, ?, ?, ?, ?, ?)", generate())
 
 
-def explain(conn: sqlite3.Connection, sql: str, params: dict[str, str]) -> list[str]:
+def explain(conn: sqlite3.Connection, sql: str, params: dict[str, str | int]) -> list[str]:
     return [str(row[3]) for row in conn.execute("EXPLAIN QUERY PLAN " + sql, params)]
 
 
-def measure(conn: sqlite3.Connection, sql: str, params: dict[str, str],
+def measure(conn: sqlite3.Connection, sql: str, params: dict[str, str | int],
             repeats: int) -> dict:
     """Exclude setup, use a warm-up and measure complete result materialization."""
     if repeats < 1:
@@ -97,6 +98,38 @@ def benchmark(rows: int = 200_000, seed: int = 7, repeats: int = 5,
         conn.close()
 
 
+def store_benchmark(store_id: int, rows: int = 200_000, seed: int = 7, repeats: int = 5,
+                    start_date: str = "2025-05-01", end_date: str = "2025-05-08") -> dict:
+    """Measure three independent copies of the same unindexed sales database."""
+    params = parameters(start_date, end_date)
+    params["store_id"] = store_id
+    if repeats < 1:
+        raise ValueError("repeats must be positive")
+    sql = read_sql("store_range.sql")
+    trials = {}
+    with closing(sqlite3.connect(":memory:")) as source:
+        populate(source, rows, seed)
+        for name, index in (("no_index", None), ("date_only", "index.sql"),
+                            ("store_date", "store_index.sql")):
+            with closing(sqlite3.connect(":memory:")) as conn:
+                source.backup(conn)
+                build_ms = None
+                if index:
+                    ddl = read_sql(index)
+                    start = perf_counter_ns()
+                    conn.executescript(ddl)
+                    build_ms = round((perf_counter_ns() - start) / 1_000_000, 6)
+                trial = measure(conn, sql, params, repeats)
+                trial["index_build_ms"] = build_ms
+                if index and trial["result"] != trials["no_index"]["result"]:
+                    raise RuntimeError(f"{name} changed query results")
+                trials[name] = trial
+    matched_rows = sum(row[2] for row in trials["no_index"]["result"])
+    return {"sqlite_version": sqlite3.sqlite_version, "rows": rows, "seed": seed,
+            **params, "matched_rows": matched_rows, "repeats": repeats,
+            "trials": trials, "results_identical": True}
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rows", type=int, default=200_000)
@@ -105,9 +138,14 @@ def main(argv=None) -> int:
     parser.add_argument("--start", default="2025-05-01", help="inclusive ISO date")
     parser.add_argument("--end", default="2025-05-08", help="exclusive ISO date")
     parser.add_argument("--json", action="store_true", help="emit machine-readable report")
+    parser.add_argument("--store-id", type=int, help="compare three index choices for one store")
     args = parser.parse_args(argv)
     try:
-        report = benchmark(args.rows, args.seed, args.repeats, args.start, args.end)
+        inputs = (args.rows, args.seed, args.repeats, args.start, args.end)
+        if args.store_id is None:
+            report = benchmark(*inputs)
+        else:
+            report = store_benchmark(args.store_id, *inputs)
     except ValueError as exc:
         parser.error(str(exc))
     if args.json:
@@ -116,11 +154,17 @@ def main(argv=None) -> int:
     print(f"SQLite {report['sqlite_version']} | {args.rows:,} facts | seed {args.seed}")
     print(f"Date range: [{report['start_date']}, {report['end_date']})")
     print(f"Matched: {report['matched_rows']:,} facts | results unchanged: yes")
-    print(f"Index build: {report['index_build_ms']:.4f} ms")
-    for label in ("before", "after"):
-        section = report[label]
-        print(f"\n{label.upper()} INDEX: median {section['median_ms']:.4f} ms "
+    if args.store_id is None:
+        print(f"Index build: {report['index_build_ms']:.4f} ms")
+        sections = {"BEFORE INDEX": report["before"], "AFTER INDEX": report["after"]}
+    else:
+        print(f"Store: {args.store_id}")
+        sections = report["trials"]
+    for label, section in sections.items():
+        print(f"\n{label}: median {section['median_ms']:.4f} ms "
               f"over {args.repeats} timed executions")
+        if section.get("index_build_ms") is not None:
+            print(f"  Index build: {section['index_build_ms']:.4f} ms")
         for plan in section["plan"]:
             print("  " + plan)
     print("\nMeasurements are local and not a guarantee of improvement.")

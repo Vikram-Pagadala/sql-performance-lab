@@ -19,6 +19,25 @@ python -m unittest discover -s tests -v
 
 The default experiment uses 200,000 synthetic sales, seed 7 and a seven-day filter. Generation is deterministic; timings depend on your own computer. JSON includes result rows, individual samples, median times, query plans, the SQLite version and the separate `index_build_ms` metric.
 
+## Compare indexes for one store
+
+```bash
+python lab.py --store-id 2 --rows 50000 --repeats 3
+python lab.py --store-id 2 --rows 50000 --repeats 3 --json
+```
+
+This optional experiment binds a store ID and the same half-open date range
+in `sql/store_range.sql`. Stores 1–8 have synthetic sales; try 99 for an empty
+result. Without `--store-id` the original date-only experiment runs.
+
+Each trial starts with a fresh copy of one unindexed database. Compare the
+`no_index`, `date_only` and `store_date` plans under `trials` in JSON. The last
+trial builds only `(store_id, sale_date)` so the equality column comes before
+the range column. Building the index is timed separately (`null` without an
+index); copying the data is not timed. Each trial warms up the query, records
+samples and a median, and must return the same ordered groups and totals.
+The trials still run in sequence. Plans and timings vary; no speedup is assumed.
+
 ## Data model and experiment
 
 ```mermaid
